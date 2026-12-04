@@ -163,3 +163,8 @@ install_git_wiki()
 from .category_inversion_extension import install_category_inversion
 
 install_category_inversion()
+
+# Candidate V2: opt-in-only finite trait/action Galois adjunction.
+from .category_adjunction_extension_v2 import install_category_adjunction
+
+install_category_adjunction()
