@@ -126,8 +126,21 @@ def verify_artifact(*, image_ref: str, source_head: str, manifest_raw: bytes,
     config_digest = digest(config_raw)
     if manifest.get("config", {}).get("digest") != config_digest:
         raise ValueError("config bytes do not match manifest descriptor")
-    if image_inspect.get("Id") != config_digest:
-        raise ValueError("Docker config identity does not match registry config")
+    # Newer Docker image stores can expose the OCI index or platform manifest
+    # digest as image Id instead of the config digest. Accept *only* an exact
+    # digest already bound by the validated registry chain. This is not a
+    # license to accept an unverified or caller-named digest.
+    registry_chain_ids = sorted({
+        image["digest"], platform_manifest_digest or image["digest"], config_digest})
+    docker_image_id = image_inspect.get("Id")
+    if docker_image_id not in registry_chain_ids:
+        raise ValueError(
+            f"Docker image ID is outside verified registry chain: "
+            f"docker={docker_image_id!r}; allowed={registry_chain_ids!r}")
+    docker_image_id_kind = (
+        "CONFIG" if docker_image_id == config_digest else
+        "PLATFORM_MANIFEST" if docker_image_id == platform_manifest_digest else
+        "ROOT_MANIFEST")
     if image_ref not in image_inspect.get("RepoDigests", []):
         raise ValueError("Docker inspection lacks the exact repository digest")
     if len(source_head) != 40 or any(c not in "0123456789abcdef" for c in source_head):
@@ -144,6 +157,9 @@ def verify_artifact(*, image_ref: str, source_head: str, manifest_raw: bytes,
         "manifest_digest": image["digest"], "config_digest": config_digest,
         "registry_manifest_kind": "INDEX" if platform_manifest_digest else "SINGLE_PLATFORM",
         "platform_manifest_digest": platform_manifest_digest or image["digest"],
+        "docker_image_id": docker_image_id,
+        "docker_image_id_kind": docker_image_id_kind,
+        "verified_registry_chain_ids": registry_chain_ids,
         "python_file_count": len(installed_files),
         "python_inventory_digest": digest(json.dumps(installed_files, sort_keys=True,
                                                      separators=(",", ":")).encode()),
@@ -244,13 +260,13 @@ def run(source_head: str, workflow_run_id: str, output: Path) -> dict:
                     "-v", volume + ":/var/lib/athena", image_ref,
                     env={**os.environ, "ATHENA_HTTP_TOKEN": token})
             observed = json.loads(command("docker", "inspect", name))[0]
-            if (observed["Image"] != binding["config_digest"] or
+            if (observed["Image"] not in binding["verified_registry_chain_ids"] or
                     observed["Config"]["Image"] != image_ref or
                     observed["HostConfig"]["ReadonlyRootfs"] is not True):
                 raise ValueError("running container identity or read-only root mismatch")
             # Exclude Config.Env, which contains the ephemeral bearer token.
             safe_instances.append({"name": name, "container_id": observed["Id"],
-                                   "image_config_digest": observed["Image"], "image_ref": image_ref,
+                                   "docker_runtime_image_id": observed["Image"], "image_ref": image_ref,
                                    "mounts": observed["Mounts"], "read_only_root": True})
         write_json(output / "instances.json", safe_instances)
         args = canary_observer.build_parser().parse_args([

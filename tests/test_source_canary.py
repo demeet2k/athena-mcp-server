@@ -160,5 +160,39 @@ class SourceCanaryTests(unittest.TestCase):
             self.assertIn(media_type, REGISTRY_MANIFEST_ACCEPT)
 
 
+    def test_docker_store_id_can_be_a_verified_manifest_or_config_digest_only(self):
+        values = self.fixture()
+        original_config = digest(values["config_raw"])
+        image_manifest = digest(values["manifest_raw"])
+        for inspected_id, expected in ((original_config, "CONFIG"),
+                                      (image_manifest, "ROOT_MANIFEST")):
+            with self.subTest(inspected_id=inspected_id):
+                values["image_inspect"]["Id"] = inspected_id
+                result = verify_artifact(**values)
+                self.assertEqual(result["docker_image_id_kind"], expected)
+                self.assertIn(inspected_id, result["verified_registry_chain_ids"])
+        values["image_inspect"]["Id"] = "sha256:" + "e" * 64
+        with self.assertRaisesRegex(ValueError, "outside verified registry chain"):
+            verify_artifact(**values)
+
+    def test_docker_store_can_report_oci_leaf_id_when_root_is_index(self):
+        values = self.fixture()
+        leaf = json.loads(values["manifest_raw"])
+        leaf["mediaType"] = IMAGE_MEDIA_TYPES[0]
+        leaf_raw = json.dumps(leaf).encode()
+        idx = {"schemaVersion": 2, "mediaType": INDEX_MEDIA_TYPES[0],
+               "manifests": [{"mediaType": IMAGE_MEDIA_TYPES[0], "digest": digest(leaf_raw),
+                              "platform": {"os": "linux", "architecture": "amd64"}}]}
+        idx_raw = json.dumps(idx).encode()
+        values.update(manifest_raw=idx_raw, platform_manifest_raw=leaf_raw,
+                      image_ref="127.0.0.1:15000/athena-candidate@" + digest(idx_raw))
+        values["image_inspect"]["RepoDigests"] = [values["image_ref"]]
+        for inspected_id, kind in ((digest(leaf_raw), "PLATFORM_MANIFEST"),
+                                   (digest(idx_raw), "ROOT_MANIFEST")):
+            with self.subTest(inspected_id=inspected_id):
+                values["image_inspect"]["Id"] = inspected_id
+                self.assertEqual(verify_artifact(**values)["docker_image_id_kind"], kind)
+
+
 if __name__ == "__main__":
     unittest.main()
