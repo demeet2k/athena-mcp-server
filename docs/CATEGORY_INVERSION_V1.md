@@ -55,7 +55,7 @@ Resource URI: `athena://character/category-inversion/v1`. Manifest organ: `categ
 
 `python -m unittest discover -s tests -p 'test_category_inversion*.py'`
 
-The originally developed persona is copied to `athena_mcp/character_persona.py` and its tests to `tests/test_character_persona.py`. On the isolated local candidate, `python -m unittest discover -s tests -p 'test_*.py'` runs 45 tests (original persona + pure duality + mock integration). Full-repository CI and deployment remain separate acceptance gates.
+The originally developed persona is copied to `athena_mcp/character_persona.py` and its tests to `tests/test_character_persona.py`. On the isolated local candidate, `python -m unittest discover -s tests -p 'test_*.py'` runs 47 tests (original persona + pure duality + mock integration). Full-repository CI and deployment remain separate acceptance gates.
 
 ## Source provenance and limitations
 
