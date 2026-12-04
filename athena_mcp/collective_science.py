@@ -202,7 +202,7 @@ class CollectiveScienceRuntime:
     It deliberately does not convert statistical models into canonical truth.
     """
 
-    _REGRESSION_REF = re.compile(r"^(tests/[A-Za-z0-9_./-]+\\.py)::([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)$")
+    _REGRESSION_REF = re.compile(r"^(tests/[A-Za-z0-9_./-]+\.py)::([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)$")
 
     def __init__(self, store: Any, collective: CollectiveRuntime, growth: CollectiveGrowthRuntime,
                  memory: CollectiveMemoryRuntime, learning: CollectiveLearningRuntime, ecology: CollectiveEcologyRuntime):
