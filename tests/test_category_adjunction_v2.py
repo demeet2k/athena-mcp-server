@@ -1,10 +1,7 @@
 """Independent candidate adjunction checks; no Athena server mutation."""
 import unittest
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent / "athena_mcp"))
-from category_adjunction_v2 import TraitActionAdjunction
-from category_inversion import inverse_actions
+from athena_mcp.category_adjunction_v2 import TraitActionAdjunction
+from athena_mcp.category_inversion import inverse_actions
 
 class AdjunctionV2Tests(unittest.TestCase):
     @classmethod
