@@ -7,6 +7,8 @@ an LLM persona. The active V1 runtime is not modified by importing this file.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from functools import lru_cache
 
 from .category_adjunction_v2 import TraitActionAdjunction, VERSION
 from .category_inversion import TRAITS, ACTIONS
@@ -49,6 +51,12 @@ NAMES = frozenset(t["name"] for t in TOOLS)
 SCHEMAS = {t["name"]: t["inputSchema"] for t in TOOLS}
 
 
+@lru_cache(maxsize=1)
+def _certified_finite_basis() -> dict:
+    """Pay the exact finite sweep once; consumers receive defensive copies."""
+    return TraitActionAdjunction.authored().certify(extra_action_masks=128, seed=1728)
+
+
 def invoke(name: str, args: dict) -> dict:
     engine = TraitActionAdjunction.authored()
     if name == "athena_category_adjunction_forward":
@@ -77,7 +85,7 @@ def invoke(name: str, args: dict) -> dict:
     if name == "athena_category_adjunction_inverse":
         return engine.inverse_report(args["observed_actions"])
     if name == "athena_category_adjunction_certify":
-        return engine.certify(extra_action_masks=128, seed=1728)
+        return deepcopy(_certified_finite_basis())
     raise KeyError(name)
 
 

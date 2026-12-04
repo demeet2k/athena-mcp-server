@@ -42,6 +42,17 @@ class CategoryAdjunctionV2ExtensionTests(unittest.TestCase):
         self.assertEqual(cert["nactions"], 24)
         self.assertGreater(cert["adjunction_pair_checks"], 20000)
 
+    def test_exact_certificate_reuse_does_not_share_mutable_result(self):
+        from athena_mcp.category_adjunction_extension_v2 import _certified_finite_basis
+        first = invoke("athena_category_adjunction_certify", {})
+        original = first["adjunction_pair_checks"]
+        first["adjunction_pair_checks"] = -1
+        first["laws"].append("INVALID_TEST_INSERTION")
+        second = invoke("athena_category_adjunction_certify", {})
+        self.assertEqual(second["adjunction_pair_checks"], original)
+        self.assertNotIn("INVALID_TEST_INSERTION", second["laws"])
+        self.assertEqual(_certified_finite_basis.cache_info().maxsize, 1)
+
     def test_idempotent_install(self):
         n = len(protocol.TOOLS)
         install_category_adjunction()
