@@ -158,3 +158,8 @@ install_wiki_memory()
 from .wiki_git_extension import install_git_wiki
 
 install_git_wiki()
+
+# CI-CHARACTER-001: pure category/character inversion; manual read-only surface.
+from .category_inversion_extension import install_category_inversion
+
+install_category_inversion()
