@@ -3,7 +3,8 @@ import unittest
 
 from athena_mcp.deployment import validate_image_ref
 from deploy.canary_observer import build_parser, compile_witness, run
-from deploy.source_canary import digest, verify_artifact
+from deploy.source_canary import (digest, verify_artifact, _platform_descriptor,
+                                  REGISTRY_MANIFEST_ACCEPT, IMAGE_MEDIA_TYPES, INDEX_MEDIA_TYPES)
 
 
 class SourceCanaryTests(unittest.TestCase):
@@ -88,6 +89,75 @@ class SourceCanaryTests(unittest.TestCase):
         for extra in ([], ["--source-candidate", "--release-tag", "v3.3.0"]):
             with self.assertRaisesRegex(ValueError, "release"):
                 run(build_parser().parse_args(base + extra))
+
+
+    def test_oci_single_platform_manifest_is_supported_without_index_assumptions(self):
+        values = self.fixture()
+        document = json.loads(values["manifest_raw"])
+        document["mediaType"] = IMAGE_MEDIA_TYPES[0]
+        values["manifest_raw"] = json.dumps(document).encode()
+        values["image_ref"] = "127.0.0.1:15000/athena-candidate@" + digest(values["manifest_raw"])
+        values["image_inspect"]["RepoDigests"] = [values["image_ref"]]
+        result = verify_artifact(**values)
+        self.assertEqual(result["registry_manifest_kind"], "SINGLE_PLATFORM")
+        self.assertEqual(result["platform_manifest_digest"], result["manifest_digest"])
+
+    def test_buildkit_oci_index_binds_runnable_platform_and_ignores_attestation(self):
+        values = self.fixture()
+        leaf = json.loads(values["manifest_raw"])
+        leaf["mediaType"] = IMAGE_MEDIA_TYPES[0]
+        leaf_raw = json.dumps(leaf).encode()
+        index = {
+            "schemaVersion": 2, "mediaType": INDEX_MEDIA_TYPES[0],
+            "manifests": [
+                {"mediaType": IMAGE_MEDIA_TYPES[0], "digest": digest(leaf_raw),
+                 "size": len(leaf_raw), "platform": {"os": "linux", "architecture": "amd64"}},
+                {"mediaType": IMAGE_MEDIA_TYPES[0], "digest": "sha256:" + "e" * 64,
+                 "size": 99, "platform": {"os": "unknown", "architecture": "unknown"},
+                 "annotations": {"vnd.docker.reference.type": "attestation-manifest"}},
+            ],
+        }
+        index_raw = json.dumps(index).encode()
+        values.update(manifest_raw=index_raw, platform_manifest_raw=leaf_raw,
+                      image_ref="127.0.0.1:15000/athena-candidate@" + digest(index_raw))
+        values["image_inspect"]["RepoDigests"] = [values["image_ref"]]
+        result = verify_artifact(**values)
+        self.assertEqual(result["registry_manifest_kind"], "INDEX")
+        self.assertEqual(result["manifest_digest"], digest(index_raw))
+        self.assertEqual(result["platform_manifest_digest"], digest(leaf_raw))
+        self.assertNotEqual(result["platform_manifest_digest"], result["manifest_digest"])
+        self.assertFalse(result["publication_performed"])
+
+    def test_registry_index_rejects_ambiguous_and_mismatched_platform_evidence(self):
+        values = self.fixture()
+        leaf_raw = values["manifest_raw"]
+        descriptor = {"mediaType": IMAGE_MEDIA_TYPES[0], "digest": digest(leaf_raw),
+                      "platform": {"os": "linux", "architecture": "amd64"}}
+        for entries, expected in [
+            ([], "exactly one"),
+            ([descriptor, dict(descriptor)], "exactly one"),
+            ([{**descriptor, "digest": "sha256:x"}], "invalid platform manifest digest"),
+        ]:
+            with self.subTest(entries=entries):
+                index = {"schemaVersion": 2, "mediaType": INDEX_MEDIA_TYPES[0],
+                         "manifests": entries}
+                with self.assertRaisesRegex(ValueError, expected):
+                    _platform_descriptor(index)
+        index = {"schemaVersion": 2, "mediaType": INDEX_MEDIA_TYPES[0],
+                 "manifests": [descriptor]}
+        raw = json.dumps(index).encode()
+        values.update(manifest_raw=raw, platform_manifest_raw=leaf_raw + b" ",
+                      image_ref="127.0.0.1:15000/athena-candidate@" + digest(raw))
+        values["image_inspect"]["RepoDigests"] = [values["image_ref"]]
+        with self.assertRaisesRegex(ValueError, "platform manifest bytes"):
+            verify_artifact(**values)
+        values["platform_manifest_raw"] = None
+        with self.assertRaisesRegex(ValueError, "requires exact platform"):
+            verify_artifact(**values)
+
+    def test_accept_header_covers_docker_and_oci_leaf_and_index(self):
+        for media_type in (*IMAGE_MEDIA_TYPES, *INDEX_MEDIA_TYPES):
+            self.assertIn(media_type, REGISTRY_MANIFEST_ACCEPT)
 
 
 if __name__ == "__main__":

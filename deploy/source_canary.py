@@ -40,9 +40,78 @@ def write_json(path: Path, value: dict | list) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+# Docker and OCI v2 registries can serve either a single-image manifest or a
+# multi-descriptor index. Docker BuildKit may publish an OCI index containing
+# one runnable platform and non-runnable attestation descriptors.
+IMAGE_MEDIA_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+INDEX_MEDIA_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
+REGISTRY_MANIFEST_ACCEPT = ", ".join((*IMAGE_MEDIA_TYPES, *INDEX_MEDIA_TYPES))
+REGISTRY_IMAGE_ACCEPT = ", ".join(IMAGE_MEDIA_TYPES)
+
+
+def _platform_descriptor(index: dict) -> dict:
+    """Require exactly one declared runnable linux/amd64 image from an index."""
+    if not isinstance(index, dict) or index.get("schemaVersion") != 2:
+        raise ValueError("registry index must declare schemaVersion 2")
+    if index.get("mediaType") not in INDEX_MEDIA_TYPES:
+        raise ValueError("unknown registry index media type")
+    descriptors = index.get("manifests")
+    if not isinstance(descriptors, list):
+        raise ValueError("registry index must contain manifest descriptors")
+    runnable = [
+        d for d in descriptors
+        if isinstance(d, dict) and d.get("mediaType") in IMAGE_MEDIA_TYPES
+        and isinstance(d.get("platform"), dict)
+        and d["platform"].get("os") == "linux"
+        and d["platform"].get("architecture") == "amd64"
+    ]
+    if len(runnable) != 1:
+        raise ValueError("registry index requires exactly one linux/amd64 image descriptor")
+    chosen = runnable[0]
+    ref = chosen.get("digest")
+    if (not isinstance(ref, str) or not ref.startswith("sha256:")
+            or len(ref) != 71 or any(c not in "0123456789abcdef" for c in ref[7:])):
+        raise ValueError("invalid platform manifest digest")
+    return chosen
+
+
+def _verified_manifest_chain(manifest_raw: bytes,
+                             platform_manifest_raw: bytes | None) -> tuple[dict, str | None]:
+    """Verify root/index -> single-platform manifest binding without guessing."""
+    root = json.loads(manifest_raw)
+    if not isinstance(root, dict) or root.get("schemaVersion") != 2:
+        raise ValueError("registry root manifest must declare schemaVersion 2")
+    if "manifests" in root or root.get("mediaType") in INDEX_MEDIA_TYPES:
+        descriptor = _platform_descriptor(root)
+        if platform_manifest_raw is None:
+            raise ValueError("registry index requires exact platform manifest bytes")
+        platform_digest = digest(platform_manifest_raw)
+        if descriptor["digest"] != platform_digest:
+            raise ValueError("platform manifest bytes disagree with index descriptor")
+        leaf = json.loads(platform_manifest_raw)
+    else:
+        if platform_manifest_raw is not None:
+            raise ValueError("unexpected platform manifest for single-image root")
+        platform_digest = None
+        leaf = root
+    if (not isinstance(leaf, dict) or leaf.get("schemaVersion") != 2
+            or leaf.get("mediaType") not in (*IMAGE_MEDIA_TYPES, None)
+            or not isinstance(leaf.get("layers"), list)
+            or not isinstance(leaf.get("config"), dict)):
+        raise ValueError("expected a validated single-platform Docker/OCI image manifest")
+    return leaf, platform_digest
+
+
 def verify_artifact(*, image_ref: str, source_head: str, manifest_raw: bytes,
                     config_raw: bytes, image_inspect: dict,
-                    expected_files: dict, installed_files: dict) -> dict:
+                    expected_files: dict, installed_files: dict,
+                    platform_manifest_raw: bytes | None = None) -> dict:
     """Cross-check raw registry bytes, Docker inspection and installed Python files.
 
     Inputs are observations from the calling host, not signed remote attestation.
@@ -51,10 +120,9 @@ def verify_artifact(*, image_ref: str, source_head: str, manifest_raw: bytes,
     image = validate_image_ref(image_ref)
     if digest(manifest_raw) != image["digest"]:
         raise ValueError("registry manifest bytes do not match image reference")
-    manifest = json.loads(manifest_raw)
+    manifest, platform_manifest_digest = _verified_manifest_chain(
+        manifest_raw, platform_manifest_raw)
     config = json.loads(config_raw)
-    if manifest.get("schemaVersion") != 2 or "layers" not in manifest:
-        raise ValueError("expected a single-platform image manifest, not an index")
     config_digest = digest(config_raw)
     if manifest.get("config", {}).get("digest") != config_digest:
         raise ValueError("config bytes do not match manifest descriptor")
@@ -74,6 +142,8 @@ def verify_artifact(*, image_ref: str, source_head: str, manifest_raw: bytes,
     return {
         "schema": SCHEMA, "source_head": source_head, "image_ref": image_ref,
         "manifest_digest": image["digest"], "config_digest": config_digest,
+        "registry_manifest_kind": "INDEX" if platform_manifest_digest else "SINGLE_PLATFORM",
+        "platform_manifest_digest": platform_manifest_digest or image["digest"],
         "python_file_count": len(installed_files),
         "python_inventory_digest": digest(json.dumps(installed_files, sort_keys=True,
                                                      separators=(",", ":")).encode()),
@@ -124,14 +194,26 @@ def run(source_head: str, workflow_run_id: str, output: Path) -> dict:
         command("docker", "push", tag)
         manifest_raw, headers = registry_get(
             "http://127.0.0.1:15000/v2/athena-candidate/manifests/" + source_head,
-            accept="application/vnd.docker.distribution.manifest.v2+json")
+            accept=REGISTRY_MANIFEST_ACCEPT)
         manifest_digest = digest(manifest_raw)
         observed_header = next((v for k, v in headers.items()
                                 if k.lower() == "docker-content-digest"), None)
         if observed_header != manifest_digest:
             raise ValueError("registry digest header differs from raw manifest")
         image_ref = repository + "@" + manifest_digest
-        config_descriptor = json.loads(manifest_raw)["config"]["digest"]
+        root_document = json.loads(manifest_raw)
+        platform_manifest_raw = None
+        if "manifests" in root_document or root_document.get("mediaType") in INDEX_MEDIA_TYPES:
+            platform_descriptor = _platform_descriptor(root_document)
+            platform_manifest_raw, platform_headers = registry_get(
+                "http://127.0.0.1:15000/v2/athena-candidate/manifests/"
+                + platform_descriptor["digest"], accept=REGISTRY_IMAGE_ACCEPT)
+            platform_header_digest = next((v for k, v in platform_headers.items()
+                                           if k.lower() == "docker-content-digest"), None)
+            if platform_header_digest != digest(platform_manifest_raw):
+                raise ValueError("registry platform digest header differs from raw bytes")
+        selected_manifest, _ = _verified_manifest_chain(manifest_raw, platform_manifest_raw)
+        config_descriptor = selected_manifest["config"]["digest"]
         config_raw, _ = registry_get("http://127.0.0.1:15000/v2/athena-candidate/blobs/" + config_descriptor)
         command("docker", "pull", image_ref)
         inspection = json.loads(command("docker", "image", "inspect", image_ref))[0]
@@ -141,9 +223,12 @@ def run(source_head: str, workflow_run_id: str, output: Path) -> dict:
         binding = verify_artifact(image_ref=image_ref, source_head=source_head,
                                   manifest_raw=manifest_raw, config_raw=config_raw,
                                   image_inspect=inspection, expected_files=expected,
-                                  installed_files=installed)
+                                  installed_files=installed,
+                                  platform_manifest_raw=platform_manifest_raw)
         binding["workflow_run_id"] = workflow_run_id
         (output / "registry-manifest.json").write_bytes(manifest_raw)
+        if platform_manifest_raw is not None:
+            (output / "registry-platform-manifest.json").write_bytes(platform_manifest_raw)
         (output / "registry-config.json").write_bytes(config_raw)
         write_json(output / "image-inspect.json", inspection)
         write_json(output / "source-python-files.json", expected)
