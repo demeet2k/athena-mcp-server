@@ -32,6 +32,26 @@ class TraitActionAdjunction:
     action_names: tuple[str, ...]
     outputs: tuple[int, ...]
 
+    def __post_init__(self) -> None:
+        # The public dataclass constructor must enforce the same finite carrier
+        # rules as the authored factory; caller-supplied models are untrusted.
+        if (not isinstance(self.trait_names, tuple) or
+            not isinstance(self.action_names, tuple) or
+            not isinstance(self.outputs, tuple)):
+            raise ValueError("finite adjunction carriers must be tuples")
+        for coordinate, names, upper in (("traits", self.trait_names, 14),
+                                         ("actions", self.action_names, 24)):
+            if len(names) > upper or any(not isinstance(x, str) or not x.strip() for x in names):
+                raise ValueError(f"invalid {coordinate} basis")
+            if len(set(names)) != len(names):
+                raise ValueError(f"duplicate {coordinate} basis element")
+        if len(self.outputs) != len(self.trait_names):
+            raise ValueError("every trait must have exactly one declared action mask")
+        bound = (1 << len(self.action_names)) - 1
+        if any(isinstance(v, bool) or not isinstance(v, int) or
+               not 0 <= v <= bound for v in self.outputs):
+            raise ValueError("output references an undeclared action coordinate")
+
     @classmethod
     def authored(cls) -> "TraitActionAdjunction":
         names = tuple(TRAITS)
@@ -171,14 +191,19 @@ class TraitActionAdjunction:
         tests = 0
         for u in sorted(candidate_actions):
             g = self.G(u)
-            assert _subset(self.F(g), u), "failed interior counit"
-            assert self.interior_actions(self.interior_actions(u)) == self.interior_actions(u)
+            if not _subset(self.F(g), u):
+                raise AssertionError("failed interior counit")
+            if self.interior_actions(self.interior_actions(u)) != self.interior_actions(u):
+                raise AssertionError("interior not idempotent")
             for s in all_trait_masks:
-                assert _subset(self.F(s), u) == _subset(s, g), "adjunction law failed"
+                if _subset(self.F(s), u) != _subset(s, g):
+                    raise AssertionError("adjunction law failed")
                 tests += 1
         for s in all_trait_masks:
-            assert _subset(s, self.closure_traits(s)), "closure unit failed"
-            assert self.closure_traits(self.closure_traits(s)) == self.closure_traits(s)
+            if not _subset(s, self.closure_traits(s)):
+                raise AssertionError("closure unit failed")
+            if self.closure_traits(self.closure_traits(s)) != self.closure_traits(s):
+                raise AssertionError("closure not idempotent")
         return {
             "artifact": VERSION, "status": "DERIVED_EXACT_ADJUNCTION_WITH_FINITE_TESTS",
             "ntraits": self.ntraits, "nactions": self.nactions,

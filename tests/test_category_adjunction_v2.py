@@ -41,6 +41,25 @@ class AdjunctionV2Tests(unittest.TestCase):
     def test_unknown_names_rejected(self):
         with self.assertRaises(ValueError): self.a.trait_mask(['teleport'])
         with self.assertRaises(ValueError): self.a.action_mask(['is_omniscient'])
+    def test_constructor_rejects_invalid_relation_carriers(self):
+        cls = TraitActionAdjunction
+        bad = [
+            (("x", "x"), ("a",), (1, 1)),
+            (("x",), ("a", "a"), (1,)),
+            (("x",), ("a",), (2,)),
+            (("x",), ("a",), (True,)),
+            (("x",), ("a",), ()),
+            (("",), ("a",), (0,)),
+            (["x"], ("a",), (1,)),
+        ]
+        for traits, actions, outputs in bad:
+            with self.subTest(traits=traits, actions=actions, outputs=outputs):
+                with self.assertRaises(ValueError): cls(traits, actions, outputs)
+    def test_empty_carrier_has_total_adjunction(self):
+        trivial = TraitActionAdjunction((), (), ())
+        self.assertEqual(trivial.F(0), 0)
+        self.assertEqual(trivial.G(0), 0)
+        self.assertEqual(trivial.certify(extra_action_masks=0)['adjunction_pair_checks'], 1)
     def test_generated_powerset_scope(self):
         for mask in range(1 << self.a.ntraits):
             traits=self.a.list_traits(mask)
